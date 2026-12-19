@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Precios del Convenio Marco de vehículos y del mercado privado</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Precios del Convenio Marco de vehículos y del mercado privado</h1>
+      <p class="intro">Cada compra de vehículos livianos realizada a través del Convenio
+        Marco se compara con las ventas a compradores privados del mismo modelo, en la
+        región del organismo comprador y en el mismo año calendario. Todos los precios
+        son netos de IVA.</p>
+    </header>
+
+    <!-- Filters: one row above everything they scope (the map tab hides the region) -->
+    <div class="filters">
+      <label>Año <select id="year"></select></label>
+      <label id="region-filter">Región <select id="region"></select></label>
+      <label>Sector <select id="sector"></select></label>
+      <div id="buyer-chip" class="chip"></div>
+    </div>
+    <p id="summary" class="summary"></p>
+
+    <!-- Tabs: each shows one way of comparing the prices -->
+    <nav class="tabs" role="tablist">
+      <button role="tab" id="tab-modelos" data-tab="modelos">Modelos</button>
+      <button role="tab" id="tab-compradores" data-tab="compradores">Compradores</button>
+      <button role="tab" id="tab-mapa" data-tab="mapa">Mapa</button>
+    </nav>
+
+    <!-- Modelos: the models table, then the price chart of a model -->
+    <div class="panel" id="panel-modelos" role="tabpanel" aria-labelledby="tab-modelos">
+      <section id="table"></section>
+      <section id="chart"></section>
+    </div>
+
+    <!-- Compradores: sector table, then the buying units, with a search box -->
+    <div class="panel" id="panel-compradores" role="tabpanel"
+         aria-labelledby="tab-compradores">
+      <section>
+        <div id="sectors"></div>
+        <label class="search">Buscar unidad de compra o institución
+          <input id="buyer-search" type="search" placeholder="Ej.: Carabineros">
+        </label>
+        <div id="buyers"></div>
+        <p class="note">Cada compra se compara con la media privada del mismo modelo,
+          región y año. Precio CM medio y precio privado medio: medias ponderadas por
+          autos, sobre las compras con precio privado. Diferencia: precio CM medio
+          respecto del precio privado medio. Haga clic en un sector para filtrar por él,
+          y en una unidad de compra para ver sus compras en la pestaña Modelos.</p>
+      </section>
+    </div>
+
+    <!-- Mapa: the difference by region, on a map and region by region -->
+    <div class="panel" id="panel-mapa" role="tabpanel" aria-labelledby="tab-mapa">
+      <section>
+        <label class="search">Modelo <select id="map-model"></select></label>
+        <div class="map-grid">
+          <div id="map"></div>
+          <div id="dumbbell"></div>
+        </div>
+        <p class="note">Diferencia: precio CM medio respecto del precio privado medio de
+          los mismos modelos, en la región y el año; con «Todos los modelos», cada compra
+          se compara con la media privada de su modelo. Azul: el Convenio Marco pagó
+          menos que los compradores privados; rojo: pagó más. Las regiones en gris claro
+          no tienen compras con precio privado. Haga clic en una región para ver sus
+          modelos.</p>
+      </section>
+    </div>
+
+    <footer>Fuentes: órdenes de compra del Convenio Marco (ChileCompra) y Formulario 88
+      de la Tesorería General de la República, obtenido por solicitud de transparencia.
+      Límites regionales: Biblioteca del Congreso Nacional.
+    </footer>
+  </main>
+  <!-- Plotly, full bundle (box, scatter and maps), pinned version -->
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

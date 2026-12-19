@@ -1,0 +1,123 @@
+/* Colors by role: light by default, dark when the reader's system asks for it */
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --grid: #e7e7e7;
+  --border: rgba(11, 11, 11, 0.10);
+  --series-1: #257de0;  /* private market */
+  --series-2: #f47230;  /* Convenio Marco */
+  --div-low: #1b64be;   /* map: CM paid less (blue pole) */
+  --div-mid: #efefef;   /* map: no difference (neutral gray) */
+  --div-high: #ec4647;  /* map: CM paid more (red pole) */
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --div-low: #338ced;
+    --div-mid: #383838;
+    --div-high: #eb6263;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+main { max-width: 1100px; margin: 0 auto; padding: 32px 24px 48px; }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 8px; }
+.intro { color: var(--ink-2); max-width: 75ch; margin: 0 0 24px; }
+
+/* Filters in one left-aligned row */
+.filters { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; }
+.filters label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 0.85rem; color: var(--ink-2);
+}
+select {
+  font: inherit; font-size: 1rem; color: var(--ink);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 10px; min-width: 12rem;
+}
+.summary { color: var(--ink-2); margin: 0 0 16px; }
+
+/* Tabs: a row of buttons over a hairline; the open tab in full ink, underlined */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--grid); margin-bottom: 16px; }
+.tabs button {
+  font: inherit; font-size: 1rem; color: var(--ink-2); cursor: pointer;
+  background: none; border: none; border-bottom: 2px solid transparent;
+  padding: 8px 14px; margin-bottom: -1px;
+}
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.tabs button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.panel[hidden], .filters [hidden] { display: none; }
+
+/* Map tab: the map beside the region-by-region chart; stacked on narrow screens */
+.map-grid { display: grid; grid-template-columns: 300px 1fr; gap: 16px; }
+@media (max-width: 800px) { .map-grid { grid-template-columns: 1fr; } }
+
+/* Content panels; hidden until app.js fills them */
+section {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 16px; margin-bottom: 16px;
+}
+section:empty { display: none; }
+
+/* Models table: scrolls in its own area under a fixed header, so the chart below stays
+   in view; numbers right-aligned in aligned digits, hairline rows */
+.table-scroll { max-height: 26rem; overflow-y: auto; }
+thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { vertical-align: bottom; font-weight: 600; font-size: 0.85rem; }
+th button {
+  all: unset; cursor: pointer; color: var(--ink-2);
+}
+th[aria-sort] button, th button:hover { color: var(--ink); }
+th button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--grid); }
+tbody tr.selected { background: var(--grid); box-shadow: inset 3px 0 0 var(--ink); }
+tbody tr:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.note { color: var(--ink-2); font-size: 0.85rem; margin: 12px 0 0; }
+
+/* Panel titles (price chart, buyers) */
+section h2 { font-size: 1.1rem; margin: 0 0 8px; }
+
+/* Selected-buyer chip in the filter row, with its clear button */
+.chip { display: flex; align-items: flex-end; }
+.chip button {
+  font: inherit; font-size: 0.9rem; color: var(--ink); cursor: pointer;
+  background: var(--grid); border: 1px solid var(--border); border-radius: 999px;
+  padding: 6px 12px;
+}
+
+/* Buyers section: search box, and the institution under each unit's name */
+#sectors { margin-bottom: 16px; }
+.search {
+  display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;
+  font-size: 0.85rem; color: var(--ink-2);
+}
+.search select { align-self: flex-start; }
+.search input {
+  font: inherit; font-size: 1rem; color: var(--ink); max-width: 24rem;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 10px;
+}
+.sub { display: block; color: var(--ink-2); font-size: 0.8rem; }
+footer { color: var(--ink-2); font-size: 0.85rem; margin-top: 32px; }
