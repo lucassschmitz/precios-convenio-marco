@@ -96,11 +96,26 @@ tbody tr.selected { background: var(--grid); box-shadow: inset 3px 0 0 var(--ink
 tbody tr:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .note { color: var(--ink-2); font-size: 0.85rem; margin: 12px 0 0; }
 
+/* Alertas table: its text columns (date, unit, region, product) left-aligned, the date
+   and order code on one line each, the long product names smaller and given room, and
+   a taller scroll area since nothing follows it but the note */
+#flags .table-scroll { max-height: 40rem; }
+#flags th:nth-child(-n+4), #flags td:nth-child(-n+4) { text-align: left; }
+#flags td:first-child { white-space: nowrap; }
+#flags td:nth-child(2) { min-width: 10rem; }
+#flags td:nth-child(4) { font-size: 0.85rem; min-width: 13rem; }
+
+/* Store tab: the region column (shown for "Todas las regiones") and the offers' version
+   and dealer left-aligned; the offers table under its own title */
+#store-table.with-region th:nth-child(2), #store-table.with-region td:nth-child(2),
+#store-detail th:nth-child(-n+2), #store-detail td:nth-child(-n+2) { text-align: left; }
+#store-detail h2:not(:first-child) { margin-top: 20px; }
+
 /* Panel titles (price chart, buyers) */
 section h2 { font-size: 1.1rem; margin: 0 0 8px; }
 
 /* Selected-buyer chip in the filter row, with its clear button */
-.chip { display: flex; align-items: flex-end; }
+.chip { display: flex; align-items: flex-end; gap: 8px; }
 .chip button {
   font: inherit; font-size: 0.9rem; color: var(--ink); cursor: pointer;
   background: var(--grid); border: 1px solid var(--border); border-radius: 999px;

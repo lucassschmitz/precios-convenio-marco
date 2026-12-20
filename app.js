@@ -1,21 +1,53 @@
 // Precios del Convenio Marco y del mercado privado. Loads data/data.json, written by
-// fa_vs_f88_site.py in the 2nd-year-paper repo, and draws the filters, the models table,
-// the price chart of a model and the buyers section.
+// fa_vs_f88_site.py in the 2nd-year-paper repo, and draws the filters and the tabs:
+// Modelos, Evolución, Compradores, Proveedores, Alertas, Mapa and Tienda 2025 (which
+// loads data/tienda.json, from the same script, when it first opens).
 
 const REGION_ORDER = [15, 1, 2, 3, 4, 5, 13, 6, 7, 16, 8, 9, 14, 10, 11, 12]; // north to south
 const ALL = "all";
-const TEXT_KEYS = new Set(["model", "sector", "unit"]);  // sorted A-Z on a first click
+// Sorted A-Z on a first click
+const TEXT_KEYS = new Set(["model", "sector", "unit", "product", "region_name", "version",
+  "dealer", "link"]);
 const fmtInt = new Intl.NumberFormat("es-CL");
 const fmt1 = new Intl.NumberFormat("es-CL", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtGap = new Intl.NumberFormat("es-CL",
   { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: "exceptZero" });
-const TABS = ["modelos", "compradores", "mapa"];
+const fmtDate = new Intl.DateTimeFormat("es-CL",
+  { day: "numeric", month: "long", year: "numeric" });
+const TABS = ["modelos", "evolucion", "compradores", "proveedores", "alertas", "mapa",
+  "tienda"];
+// Alertas tab: a purchase can be flagged only when its model had at least this many
+// private sales with a price in its region and year; the rules a visitor can choose
+const FLAG_MIN_PRIVATE = 30;
+const overP90 = p => p.share_less >= 90;  // paid more than 90 % of private buyers
+const over15 = p => p.gap > 15;           // more than 15 % above the private mean
+const FLAG_RULES = new Map([
+  ["p90", ["sobre el percentil 90 privado", overP90]],
+  ["gap15", ["más de 15 % sobre la media privada", over15]],
+  ["ambas", ["sobre el percentil 90 y más de 15 % sobre la media privada",
+    p => overP90(p) && over15(p)]],
+]);
+const PRIVATE_END = "2026-10-19";  // last sale date in the F88 extract from the TGR
+const MIN_TREND_YEARS = 3;  // the trend tab lists models bought in at least this many years
+// Tienda 2025 tab: a model's private prices are shown, and compared, only when it had at
+// least this many private sales with a price (as in fa_vs_f88_site.py); store pages
+const STORE_MIN_PRIVATE = 20;
+const STORE_URL = "https://conveniomarco4.mercadopublico.cl/vehiculos2025/";
+// A purchase order's public page in Mercado Público, followed by its code
+const ORDER_URL =
+  "https://www.mercadopublico.cl/PurchaseOrder/Modules/PO/DetailsPurchaseOrder.aspx?codigoOC=";
+let STORE = null;          // data/tienda.json: date, cells, offers and private cells
+let STORE_PRIV = null;     // its private cells by "region|model"; region 0 = whole country
+let storeLoad = null;      // the load of data/tienda.json, once started
+let selectedStore = null;  // the clicked store row, as "region|model"
 let DATA = null;
+let YEARS = null;   // years with purchases, oldest first
 let CELLS = null;   // private cells by "region|model|year"; region 0 is the whole country
 let BUYERS = null;  // buying unit code -> its latest unit name, institution and sector
+let DEALERS = null; // dealer RUT -> its latest name
 let GEO = null;     // the 16 regions' outlines (data/regiones.geojson)
 let REGION_NAMES = null;  // region code -> name
-// Open tab: from the address (#modelos, #compradores, #mapa), else Modelos
+// Open tab: from the address (#modelos, #evolucion, ...), else Modelos
 let currentTab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "modelos";
 
 const byId = id => document.getElementById(id);
@@ -30,14 +62,19 @@ const cellRegion = () => {
 // Lower case without accents, for the buyer search
 const fold = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-// State: the clicked model and buyer unit, and each table's sort column and direction
-// (-1 = largest first)
+// State: the clicked model, buyer unit and dealer (RUT), and each table's sort column
+// and direction (-1 = largest first)
 let selectedModel = null;
 let selectedBuyer = null;
+let selectedDealer = null;
 const sorts = {
   models: { key: "faCars", dir: -1 },
   sectors: { key: "cars", dir: -1 },
   buyers: { key: "cars", dir: -1 },
+  dealers: { key: "cars", dir: -1 },
+  flags: { key: "gap", dir: -1 },
+  store: { key: "gap", dir: -1 },
+  offers: { key: "price", dir: 1 },
 };
 
 // Table columns: key in a row, header, and how a value is shown (text or a DOM node)
@@ -67,16 +104,66 @@ const BUYER_COLUMNS = [
   ["sector", "Sector", v => v],
   ...GROUP_COLUMNS,
 ];
+const DEALER_COLUMNS = [["dealer", "Proveedor", (v, row) => withSub(v, row.rut)],
+  ...GROUP_COLUMNS];
+// One purchase line per row; its share of private buyers who paid less is shown as
+// "más de 95 %" or "menos de 5 %" outside the percentiles' range
+const shareText = row => (row.share_label.startsWith(">") ? "más de 95 %"
+  : row.share_label.startsWith("<") ? "menos de 5 %" : pctText(row.share_less));
+const FLAG_COLUMNS = [
+  ["date", "Fecha y orden de compra",
+    (v, row) => withSub(v, externalLink(ORDER_URL + encodeURIComponent(row.order), row.order))],
+  ["unit", "Unidad de compra", (v, row) => unitCell(row)],
+  ["region_name", "Región", v => shortRegion(v)],
+  ["product", "Producto", v => v],
+  ["cars", "Autos", v => fmtInt.format(v)],
+  ["net", "Precio CM", pesos],
+  ["private_mean", "Precio privado medio", pesos],
+  ["gap", "Diferencia", gapText],
+  ["share_less", "% de privados que pagaron menos", (v, row) => shareText(row)],
+];
+// Store tab: one row per model and region (the region column only for "Todas las
+// regiones"); then one row per offer of the clicked row
+const STORE_COLUMNS = [
+  ["model", "Modelo", v => v],
+  ["region_name", "Región", v => shortRegion(v)],
+  ["offers", "Ofertas", v => fmtInt.format(v)],
+  ["price", "Precio más bajo", pesos],
+  ["private_cars", "Ventas privadas en la región", v => fmtInt.format(v)],
+  ["private_mean", "Precio privado medio, región", pesos],
+  ["gap", "Diferencia", gapText],
+  ["share_less", "% de privados que pagaron menos", (v, row) => shareText(row)],
+  ["country_mean", "Precio privado medio, país", pesos],
+];
+const OFFER_COLUMNS = [
+  ["version", "Versión", v => v],
+  ["dealer", "Proveedor", v => v],
+  ["price", "Precio", pesos],
+  ["link", "Ficha", v => externalLink(STORE_URL + v, "Ver en la tienda")],
+];
 
-// A unit's name with its institution underneath, in gray
-function unitCell(row) {
+// Link opening another site in a new tab; a click on it does not also select its row
+function externalLink(href, text) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener";
+  a.textContent = text;
+  a.addEventListener("click", e => e.stopPropagation());
+  return a;
+}
+
+// A table cell's text with a second line underneath (text or a link), smaller and gray
+function withSub(text, subText) {
   const cell = document.createDocumentFragment();
   const sub = document.createElement("span");
   sub.className = "sub";
-  sub.textContent = row.institution;
-  cell.append(row.unit, sub);
+  sub.append(subText);
+  cell.append(text, sub);
   return cell;
 }
+// A unit's name with its institution underneath
+const unitCell = row => withSub(row.unit, row.institution);
 
 // Adds one <option> per [value, label] pair to a <select>, marking `selected`
 function fillSelect(select, options, selected) {
@@ -85,16 +172,18 @@ function fillSelect(select, options, selected) {
   }
 }
 
-// Purchases of the selected year and region ("all" keeps every region; the map tab
-// shows every region) and, unless left out, of the selected sector and buyer unit
-function selection({ sector = true, buyer = true } = {}) {
-  const year = selectedYear();
+// Purchases of the selected year and region ("all" keeps every region; the trend tab
+// shows every year, the map tab every region) and, unless left out, of the selected
+// sector, buyer unit and dealer
+function selection({ sector = true, buyer = true, dealer = true } = {}) {
+  const year = currentTab === "evolucion" ? ALL : selectedYear();
   const region = currentTab === "mapa" ? ALL : byId("region").value;
   const sec = byId("sector").value;
-  return DATA.purchases.filter(p => p.year === year
+  return DATA.purchases.filter(p => (year === ALL || p.year === year)
     && (region === ALL || p.region === Number(region))
     && (!sector || sec === ALL || p.sector === sec)
-    && (!buyer || selectedBuyer === null || p.buyer_code === selectedBuyer));
+    && (!buyer || selectedBuyer === null || p.buyer_code === selectedBuyer)
+    && (!dealer || selectedDealer === null || p.dealer_rut === selectedDealer));
 }
 
 // Purchase lines grouped by the value of `key`, as a Map from value to lines
@@ -115,10 +204,10 @@ function carMean(lines, field) {
 }
 
 // One row per model in the selection, with the private cell of the selected region, or
-// of the whole country for "Todas las regiones"
-function modelRows(rows) {
+// of the whole country for "Todas las regiones", in `year` (the selected one by default)
+function modelRows(rows, year = selectedYear()) {
   return [...groupBy(rows, "model")].map(([model, lines]) => {
-    const cell = cellOf(cellRegion(), model, selectedYear());
+    const cell = cellOf(cellRegion(), model, year);
     const faMean = carMean(lines, "net");
     const privMean = cell ? cell.price_mean : null;
     return {
@@ -228,6 +317,20 @@ const millions = v => `${fmt1.format(v / 1e6)} millones`;
 const plain = s => String(s).replace(/[<>]/g, "");
 // A color role from style.css, so the chart follows the light or dark theme
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// A date in words, e.g. "30 de noviembre de 2026"
+const day = iso => fmtDate.format(new Date(`${iso}T12:00`));
+// A private cell's percentiles 5, 25, 50, 75 and 95 (positions in its p5-p95 list)
+const FIVE = [0, 4, 9, 14, 18];
+const fivePct = cell => FIVE.map(i => fmt1.format(cell.pct[i] / 1e6)).join("; ");
+
+// A private cell's prices as a horizontal box at height y: whiskers p5-p95, box p25-p75,
+// line at the median
+function privateBox(cell, y) {
+  const [p5, p25, p50, p75, p95] = FIVE.map(i => cell.pct[i] / 1e6);
+  return { type: "box", orientation: "h", y: [y], lowerfence: [p5], q1: [p25],
+    median: [p50], q3: [p75], upperfence: [p95], width: 0.5, hoverinfo: "skip",
+    line: { color: css("--series-1"), width: 2 }, fillcolor: css("--series-1") + "33" };
+}
 
 // Dashed reference line at a mean, labeled with its name and value at the top. The
 // label sits on the outer side of its line so the two labels never overlap
@@ -262,10 +365,7 @@ function renderChart(rows) {
   const traces = [];
   const shapes = [], labels = [];
   if (priced) {
-    const [p5, p25, p50, p75, p95] = [0, 4, 9, 14, 18].map(i => cell.pct[i] / 1e6);
-    traces.push({ type: "box", orientation: "h", y: [1], lowerfence: [p5], q1: [p25],
-      median: [p50], q3: [p75], upperfence: [p95], width: 0.5, hoverinfo: "skip",
-      line: { color: css("--series-1"), width: 2 }, fillcolor: css("--series-1") + "33" });
+    traces.push(privateBox(cell, 1));
     const privateRight = cell.price_mean > faMean;
     for (const [value, name, right] of [[cell.price_mean, "Media privada", privateRight],
                                         [faMean, "Media CM", !privateRight]]) {
@@ -310,8 +410,7 @@ function renderChart(rows) {
   const cmCars = lines.reduce((sum, p) => sum + p.cars, 0);
   const priv = priced
     ? `Mercado privado: ${fmtInt.format(cell.n_with_price)} autos; percentiles 5, 25, ` +
-      `50, 75 y 95: ${[0, 4, 9, 14, 18].map(i => fmt1.format(cell.pct[i] / 1e6)).join("; ")} ` +
-      `millones; media ${millions(cell.price_mean)}. `
+      `50, 75 y 95: ${fivePct(cell)} millones; media ${millions(cell.price_mean)}. `
     : "Sin ventas privadas con precio de este modelo en este lugar y año. ";
   note.textContent = priv + `Convenio Marco: ${fmtInt.format(cmCars)} autos; media ` +
     `${millions(faMean)}. Cada punto es una línea de una orden de compra; su área ` +
@@ -346,17 +445,142 @@ function renderBuyers() {
     : "Ninguna unidad de compra coincide con la selección y la búsqueda.");
 }
 
-// Chip in the filter row naming the selected buyer unit, with a button that clears it
+// Dealers tab: the dealers of the selection (a click limits the page to that dealer's
+// sales and opens the Modelos tab)
+function renderDealers() {
+  const dealers = [...groupBy(selection({ dealer: false }), "dealer_rut")]
+    .map(([rut, lines]) => ({ rut, dealer: DEALERS.get(rut), ...groupStats(lines) }));
+  byId("dealers").replaceChildren(dealers.length
+    ? sortableTable(DEALER_COLUMNS, dealers, sorts.dealers, r => r.rut === selectedDealer,
+        r => { selectedDealer = r.rut; showTab("modelos"); })
+    : "No hay compras del Convenio Marco para esta selección.");
+}
+
+// Chips in the filter row naming the selected buyer unit and dealer, each with a button
+// that clears it
 function renderChip() {
-  const chip = byId("buyer-chip");
-  chip.replaceChildren();
-  if (selectedBuyer === null) return;
-  const b = BUYERS.get(selectedBuyer);
-  const button = document.createElement("button");
-  button.textContent = `Comprador: ${b.unit} (${b.institution}) ✕`;
-  button.setAttribute("aria-label", `Quitar el filtro de comprador ${b.unit}`);
-  button.addEventListener("click", () => { selectedBuyer = null; render(); });
-  chip.append(button);
+  const chips = [];
+  if (selectedBuyer !== null) {
+    const b = BUYERS.get(selectedBuyer);
+    chips.push([`Comprador: ${b.unit} (${b.institution})`, `comprador ${b.unit}`,
+      () => { selectedBuyer = null; }]);
+  }
+  if (selectedDealer !== null) {
+    const name = DEALERS.get(selectedDealer);
+    chips.push([`Proveedor: ${name}`, `proveedor ${name}`, () => { selectedDealer = null; }]);
+  }
+  byId("buyer-chip").replaceChildren(...chips.map(([text, what, clear]) => {
+    const button = document.createElement("button");
+    button.textContent = `${text} ✕`;
+    button.setAttribute("aria-label", `Quitar el filtro de ${what}`);
+    button.addEventListener("click", () => { clear(); render(); });
+    return button;
+  }));
+}
+
+// Alertas tab: the purchase lines of the selection flagged under the chosen rule, among
+// those whose model had at least FLAG_MIN_PRIVATE private sales with a price in their
+// region and year. Clicking a line opens its model's chart in its region
+function renderFlags() {
+  const [label, flagged] = FLAG_RULES.get(byId("flag-rule").value);
+  const compared = selection().filter(p => p.private_cars >= FLAG_MIN_PRIVATE);
+  const rows = compared.filter(flagged);
+  const cars = lines => lines.reduce((sum, p) => sum + p.cars, 0);
+  byId("flag-summary").textContent = !compared.length
+    ? "No hay compras comparables en esta selección."
+    : `${fmtInt.format(cars(rows))} de ${fmtInt.format(cars(compared))} autos ` +
+      `comparables (${fmt1.format(100 * cars(rows) / cars(compared))} %) se compraron ` +
+      `${label}, en ${fmtInt.format(rows.length)} líneas de órdenes de compra.`;
+  byId("flags").replaceChildren(rows.length
+    ? sortableTable(FLAG_COLUMNS, rows, sorts.flags, () => false, p => {
+        byId("region").value = String(p.region);
+        selectedModel = p.model;
+        showTab("modelos");
+      })
+    : "Ninguna compra de la selección cumple la condición.");
+}
+
+// Fills a model <select> with "Todos los modelos" and the models bought in `rows`,
+// keeping the current choice when it is still there; returns the chosen value
+function fillModelSelect(select, rows) {
+  const models = [...new Set(rows.map(p => p.model))].sort((a, b) => a.localeCompare(b, "es"));
+  const chosen = models.includes(select.value) ? select.value : ALL;
+  select.replaceChildren();
+  fillSelect(select, [[ALL, "Todos los modelos"], ...models.map(m => [m, m])], chosen);
+  return chosen;
+}
+
+// Plotly layout shared by the trend, map and dot charts: colors, font and hover box
+function baseLayout() {
+  const surface = css("--surface");
+  return { paper_bgcolor: surface, plot_bgcolor: surface, separators: ",.",
+    font: { family: "system-ui, -apple-system, 'Segoe UI', sans-serif",
+      color: css("--ink"), size: 13 },
+    hoverlabel: { bgcolor: surface, bordercolor: css("--grid"), font: { color: css("--ink") } } };
+}
+
+// Trend tab: the CM mean and the private mean year by year, with the Diferencia above
+// each year. For one model, each year is that model's row in the Modelos tab (private
+// cell of the selected region, or of the whole country); for every model, each purchase
+// is set against its own model's private mean, as in the Mapa tab. The model list holds
+// only the models bought in at least MIN_TREND_YEARS different years of the selection
+function renderTrend() {
+  const rows = selection();
+  const lasting = new Set([...groupBy(rows, "model")]
+    .filter(([, lines]) => new Set(lines.map(p => p.year)).size >= MIN_TREND_YEARS)
+    .map(([model]) => model));
+  const chosen = fillModelSelect(byId("trend-model"), rows.filter(p => lasting.has(p.model)));
+  const lines = chosen === ALL ? rows : rows.filter(p => p.model === chosen);
+  const place = cellRegion() === 0 ? "todo el país" : REGION_NAMES.get(cellRegion());
+  byId("trend-title").textContent = `${chosen === ALL ? "Todos los modelos" : chosen}, ${place}`;
+  const plot = byId("trend");
+  Plotly.purge(plot);
+  plot.replaceChildren();
+  if (!lines.length) {
+    plot.textContent = "No hay compras del Convenio Marco para esta selección.";
+    return;
+  }
+  const stats = YEARS.map(year => {
+    const inYear = lines.filter(p => p.year === year);
+    const s = !inYear.length ? { faMean: null, privMean: null, gap: null }
+      : chosen === ALL ? groupStats(inYear) : modelRows(inYear, year)[0];
+    return { year, cars: inYear.reduce((sum, p) => sum + p.cars, 0), privCars: s.privCars,
+      faMean: s.faMean, privMean: s.privMean, gap: s.gap };
+  });
+  // Hover text: the cars behind each mean (private cars only for one model)
+  const autos = n => (n ? ` (${fmtInt.format(n)} autos)` : "");
+  const series = (key, name, color, cars) => ({ type: "scatter", mode: "lines+markers",
+    name, x: YEARS, y: stats.map(s => (s[key] === null ? null : s[key] / 1e6)),
+    customdata: stats.map(cars), line: { color, width: 2 },
+    marker: { size: 9, color, line: { width: 2, color: css("--surface") } },
+    hovertemplate: `${name}: %{y:.1f} millones%{customdata}<extra></extra>` });
+  // The Diferencia of each year in a row above the plot, so it never meets the lines
+  const label = { yref: "paper", y: 1, yanchor: "bottom", yshift: 6, showarrow: false,
+    font: { color: css("--ink-2"), size: 12 } };
+  const labels = [{ ...label, xref: "paper", x: 0, xanchor: "right", text: "Diferencia" },
+    ...stats.filter(s => s.gap !== null).map(s => ({ ...label, x: s.year,
+      text: gapText(s.gap) }))];
+  Plotly.newPlot(plot, [
+    series("faMean", "Convenio Marco", css("--series-2"), s => autos(s.cars)),
+    series("privMean", chosen === ALL ? "Mercado privado, mismos modelos" : "Mercado privado",
+      css("--series-1"), s => autos(s.privCars)),
+  ], { ...baseLayout(), height: 440, margin: { l: 80, r: 30, t: 80, b: 40 },
+    hovermode: "x unified", legend: { orientation: "h", x: 0, y: 1.2 },
+    xaxis: { dtick: 1, tickformat: "d", showgrid: false, zeroline: false },
+    yaxis: { title: { text: "Precio neto medio (millones de pesos)",
+      font: { color: css("--ink-2") } }, gridcolor: css("--grid"), zeroline: false },
+    annotations: labels }, { displayModeBar: false, responsive: true });
+  const lastDate = DATA.purchases.reduce((d, p) => (p.date > d ? p.date : d), "");
+  byId("trend-note").textContent = "Precios nominales, netos de IVA; medias ponderadas " +
+    "por autos. Diferencia: precio CM medio respecto del precio privado medio. Con un " +
+    "modelo, cada año es su fila en la pestaña Modelos (con «Todas las regiones», la " +
+    "media privada es la de todo el país). Con «Todos los modelos», cada compra se " +
+    "compara con la media privada de su modelo, región y año, como en la pestaña Mapa, " +
+    "y las medias cambian también con los modelos comprados cada año. La lista de " +
+    `modelos incluye solo los comprados en al menos ${MIN_TREND_YEARS} años distintos ` +
+    "en la región, el sector y el comprador seleccionados. " +
+    `${YEARS[YEARS.length - 1]} está incompleto: compras hasta el ${day(lastDate)} y ` +
+    `ventas privadas hasta el ${day(PRIVATE_END)}.`;
 }
 
 // Region name without its prefix and long official ending, for the dot chart's rows
@@ -369,22 +593,13 @@ const shortRegion = name => name.replace(/^Región (de la |del |de )?/i, "")
 // two means, region by region from north to south. Clicking a region opens its models
 function renderMap() {
   const rows = selection();
-  // Model selector: the models bought in the selection, keeping the current choice
-  const select = byId("map-model");
-  const models = [...new Set(rows.map(p => p.model))].sort((a, b) => a.localeCompare(b, "es"));
-  const chosen = models.includes(select.value) ? select.value : ALL;
-  select.replaceChildren();
-  fillSelect(select, [[ALL, "Todos los modelos"], ...models.map(m => [m, m])], chosen);
+  const chosen = fillModelSelect(byId("map-model"), rows);
   const lines = chosen === ALL ? rows : rows.filter(p => p.model === chosen);
   const stats = REGION_ORDER.map(region => ({ region, name: REGION_NAMES.get(region),
     ...groupStats(lines.filter(p => p.region === region)) }));
   const compared = stats.filter(s => s.gap !== null);
   const openRegion = region => { byId("region").value = String(region); showTab("modelos"); };
   const surface = css("--surface");
-  const layoutBase = { paper_bgcolor: surface, plot_bgcolor: surface, separators: ",.",
-    font: { family: "system-ui, -apple-system, 'Segoe UI', sans-serif",
-      color: css("--ink"), size: 13 },
-    hoverlabel: { bgcolor: surface, bordercolor: css("--grid"), font: { color: css("--ink") } } };
 
   // Map: every region pale, then the compared regions colored by their Diferencia
   // (blue: CM paid less, red: CM paid more; the scale saturates at ±15 %)
@@ -406,7 +621,7 @@ function renderMap() {
       "<br>Precio CM medio: $%{customdata[2]}<br>Precio privado medio: $%{customdata[3]}" +
       "<extra></extra>" };
   const map = byId("map");
-  Plotly.newPlot(map, [pale, diff], { ...layoutBase, height: 720,
+  Plotly.newPlot(map, [pale, diff], { ...baseLayout(), height: 720,
     margin: { l: 0, r: 0, t: 0, b: 60 },
     // The frame is mainland Chile's own box, so the thin country fills the panel height
     geo: { visible: false, bgcolor: surface, projection: { type: "mercator" },
@@ -430,7 +645,7 @@ function renderMap() {
   const chart = byId("dumbbell");
   Plotly.newPlot(chart, [joins, dots("faMean", "Convenio Marco", css("--series-2")),
     dots("privMean", "Mercado privado, mismos modelos", css("--series-1"))], {
-    ...layoutBase, height: 720, margin: { l: 150, r: 70, t: 40, b: 60 },
+    ...baseLayout(), height: 720, margin: { l: 150, r: 70, t: 40, b: 60 },
     legend: { orientation: "h", x: 0, y: 1.06 },
     xaxis: { title: { text: "Precio neto medio por auto (millones de pesos)",
       font: { color: css("--ink-2") } }, gridcolor: css("--grid"), zeroline: false },
@@ -444,22 +659,139 @@ function renderMap() {
   chart.on("plotly_click", e => openRegion(e.points[0].customdata));
 }
 
-// Opens a tab: marks its button, shows its panel (the map tab hides the region
-// filter, since it shows every region), keeps it in the address and redraws
+// Store tab: one row per model offered in the selected region (per model and region for
+// "Todas las regiones"), its cheapest offer in the 2025 store against the model's 2026
+// private sales in the region, compared only when there were at least STORE_MIN_PRIVATE
+// of them, and the whole country's private mean. data/tienda.json is loaded the first
+// time the tab opens. Clicking a row shows all its offers below
+function renderStore() {
+  if (!STORE) {
+    byId("summary").textContent = "Cargando las ofertas de la tienda…";
+    storeLoad ??= getData("data/tienda.json").then(s => {
+      STORE = s;
+      STORE_PRIV = new Map(s.private.map(c => [`${c.region}|${c.model}`, c]));
+    });
+    storeLoad.then(() => { if (currentTab === "tienda") renderStore(); },
+      () => { byId("summary").textContent = "No se pudieron cargar las ofertas de la tienda."; });
+    return;
+  }
+  const region = byId("region").value;
+  const all = region === ALL;
+  const rows = STORE.cells.filter(c => all || c.region === Number(region)).map(c =>
+    ({ ...c, key: `${c.region}|${c.model}`, region_name: REGION_NAMES.get(c.region) }));
+  const offers = rows.reduce((sum, c) => sum + c.offers, 0);
+  byId("summary").textContent = `${fmtInt.format(offers)} ofertas de ` +
+    `${fmtInt.format(new Set(rows.map(c => c.model)).size)} modelos en la tienda del ` +
+    `Convenio Marco, al ${day(STORE.date)}.`;
+  // The detail shows the clicked row, or the first row when it is not in the selection
+  rows.sort((a, b) => compareRows(a, b, sorts.store));
+  if (!rows.some(c => c.key === selectedStore)) selectedStore = rows.length ? rows[0].key : null;
+  // The table is redrawn on each click: keep its scroll position
+  const holder = byId("store-table");
+  const top = holder.querySelector(".table-scroll")?.scrollTop ?? 0;
+  holder.classList.toggle("with-region", all);
+  holder.replaceChildren(rows.length
+    ? sortableTable(STORE_COLUMNS.filter(([key]) => all || key !== "region_name"), rows,
+        sorts.store, c => c.key === selectedStore, c => { selectedStore = c.key; renderStore(); })
+    : "No hay ofertas en la tienda para esta región.");
+  if (holder.firstChild.scrollTop !== undefined) holder.firstChild.scrollTop = top;
+  byId("store-note").textContent = "Ofertas visibles en la tienda del Convenio Marco de " +
+    `vehículos 2025 (licitación 2239-6-LR25) al ${day(STORE.date)}: vehículos livianos, ` +
+    "precios netos de IVA. Precio más bajo: la oferta más barata del modelo en la región, " +
+    "de cualquier versión y proveedor. Se compara con las ventas a compradores privados " +
+    `del mismo modelo en la región en 2026 (hasta el ${day(PRIVATE_END)}), solo cuando ` +
+    `hubo al menos ${STORE_MIN_PRIVATE} ventas con precio. El precio privado reúne todas ` +
+    "las versiones del modelo, por lo que una diferencia positiva indica que incluso la " +
+    "versión más barata de la tienda cuesta más que el promedio privado. Haga clic en un " +
+    "modelo para ver todas sus ofertas.";
+  renderStoreDetail(rows.find(c => c.key === selectedStore));
+}
+
+// Detail of a store row: each offer of the model in the region as a dot, and the model's
+// 2026 private prices in the region and in the whole country as boxes (with a dashed
+// line at the mean), or a note where there were too few private sales; then the offers,
+// cheapest first, with links to their pages in the store
+function renderStoreDetail(cell) {
+  const section = byId("store-detail");
+  section.replaceChildren();
+  if (!cell) return;
+  const offers = STORE.offers.filter(o => o.region === cell.region && o.model === cell.model);
+  const place = shortRegion(cell.region_name);
+  const title = document.createElement("h2");
+  title.textContent = `${cell.model}, ${cell.region_name}`;
+  // Rows of the chart from the bottom: the store, the region's private sales, the country's
+  const privateRows = [
+    [STORE_PRIV.get(`${cell.region}|${cell.model}`), `Privados, ${place}`, cell.private_cars],
+    [STORE_PRIV.get(`0|${cell.model}`), "Privados, todo el país", cell.country_cars]];
+  const traces = [], notes = [];
+  privateRows.forEach(([priv, , cars], i) => {
+    if (priv) {
+      traces.push({ ...privateBox(priv, i + 1), mean: [priv.price_mean / 1e6], boxmean: true });
+    } else {
+      notes.push({ xref: "paper", x: 0, xanchor: "left", xshift: 12, y: i + 1, showarrow: false,
+        font: { color: css("--ink-2"), size: 12 },
+        text: `Menos de ${STORE_MIN_PRIVATE} ventas privadas con precio en 2026 (${cars})` });
+    }
+  });
+  // Offer dots spread vertically (golden-ratio steps) so equal prices stay visible
+  traces.push({ type: "scatter", mode: "markers", x: offers.map(o => o.price / 1e6),
+    y: offers.map((o, i) => -0.3 + 0.6 * ((i * 0.618034) % 1)),
+    marker: { size: 10, color: css("--series-2"), line: { width: 2, color: css("--surface") } },
+    customdata: offers.map(o => [fmtInt.format(o.price), plain(o.version), plain(o.dealer)]),
+    hovertemplate: "<b>$%{customdata[0]}</b><br>%{customdata[1]}<br>%{customdata[2]}" +
+      "<extra></extra>" });
+  const plot = document.createElement("div");
+  const note = document.createElement("p");
+  note.className = "note";
+  const heading = document.createElement("h2");
+  heading.textContent = "Ofertas en la tienda";
+  section.append(title, plot, note, heading, sortableTable(OFFER_COLUMNS, offers,
+    sorts.offers, () => false, () => {}));
+  Plotly.newPlot(plot, traces, { ...baseLayout(), height: 320, showlegend: false,
+    margin: { l: 170, r: 30, t: 20, b: 50 }, annotations: notes,
+    xaxis: { title: { text: "Precio neto por auto (millones de pesos)",
+      font: { color: css("--ink-2") } }, gridcolor: css("--grid"), zeroline: false },
+    yaxis: { tickvals: [0, 1, 2], ticktext: ["Tienda CM 2025", ...privateRows.map(r => r[1])],
+      range: [-0.6, 2.6], fixedrange: true, showgrid: false, zeroline: false },
+  }, { displayModeBar: false, responsive: true });
+  // The chart's values as text, so they are readable without hovering
+  const box = ([priv, name, cars]) => (priv
+    ? `${name}, 2026: ${fmtInt.format(cars)} autos; percentiles 5, 25, 50, 75 y 95: ` +
+      `${fivePct(priv)} millones; media ${millions(priv.price_mean)}.`
+    : `${name}, 2026: ${fmtInt.format(cars)} ventas con precio, menos de ` +
+      `${STORE_MIN_PRIVATE}.`);
+  note.textContent = `Tienda: ${fmtInt.format(offers.length)} ofertas de ` +
+    `${fmtInt.format(cell.dealers)} proveedores; la más barata, ${cell.version} de ` +
+    `${cell.dealer}, cuesta ${millions(cell.price)}. ${privateRows.map(box).join(" ")} ` +
+    "Cada punto es una oferta.";
+}
+
+// Opens a tab: marks its button, shows its panel (the trend tab hides the year filter
+// and the map tab the region filter, since they show every year or region; the store
+// tab keeps only the region, since the other filters describe purchases), keeps it in
+// the address and redraws
 function showTab(name) {
   currentTab = name;
   for (const tab of TABS) {
     byId(`tab-${tab}`).setAttribute("aria-selected", String(tab === name));
     byId(`panel-${tab}`).hidden = tab !== name;
   }
+  byId("year-filter").hidden = name === "evolucion" || name === "tienda";
   byId("region-filter").hidden = name === "mapa";
+  byId("sector-filter").hidden = name === "tienda";
+  byId("buyer-chip").hidden = name === "tienda";
   history.replaceState(null, "", `#${name}`);
   render();
 }
 
 // Redraws the summary line, the buyer chip and the open tab (a hidden Plotly chart
-// would be drawn at the wrong size, so only the open tab is drawn)
+// would be drawn at the wrong size, so only the open tab is drawn). The store tab
+// writes its own summary line
 function render() {
+  if (currentTab === "tienda") {
+    renderStore();
+    return;
+  }
   const rows = selection();
   const cars = rows.reduce((sum, p) => sum + p.cars, 0);
   const orders = new Set(rows.map(p => p.order)).size;
@@ -469,41 +801,58 @@ function render() {
   if (currentTab === "modelos") {
     renderTable(rows);
     renderChart(rows);
+  } else if (currentTab === "evolucion") {
+    renderTrend();
   } else if (currentTab === "compradores") {
     renderBuyers();
+  } else if (currentTab === "proveedores") {
+    renderDealers();
+  } else if (currentTab === "alertas") {
+    renderFlags();
   } else {
     renderMap();
   }
 }
 
+// A data file, checked with the server on every visit (no-cache: the browser keeps its
+// copy but asks whether it changed), so a new app.js never reads an old cached file
+const getData = async file => (await fetch(file, { cache: "no-cache" })).json();
+
 async function init() {
   try {
     [DATA, GEO] = await Promise.all(["data/data.json", "data/regiones.geojson"]
-      .map(async file => (await fetch(file)).json()));
+      .map(getData));
   } catch (err) {
     byId("summary").textContent = "No se pudieron cargar los datos.";
     throw err;
   }
   CELLS = new Map(DATA.cells.map(c => [`${c.region}|${c.model}|${c.year}`, c]));
-  // Each buying unit's names and sector as of its latest purchase
+  // Each buying unit's names and sector as of its latest purchase, and each dealer's
+  // name as of its latest sale
   BUYERS = new Map();
+  DEALERS = new Map();
   for (const p of [...DATA.purchases].sort((a, b) => a.date.localeCompare(b.date))) {
     BUYERS.set(p.buyer_code, { unit: p.unit, institution: p.institution, sector: p.sector });
+    DEALERS.set(p.dealer_rut, p.dealer);
   }
-  // Years, latest first; regions north to south with their names from the data; sectors
-  const years = [...new Set(DATA.purchases.map(p => p.year))].sort((a, b) => b - a);
+  // Years (the selector lists the latest first); regions north to south with their
+  // names from the data; sectors
+  YEARS = [...new Set(DATA.purchases.map(p => p.year))].sort((a, b) => a - b);
   REGION_NAMES = new Map(DATA.purchases.map(p => [p.region, p.region_name]));
   const regions = REGION_ORDER.filter(r => REGION_NAMES.has(r))
     .map(r => [r, REGION_NAMES.get(r)]);
   const sectors = [...new Set(DATA.purchases.map(p => p.sector))]
     .sort((a, b) => a.localeCompare(b, "es"));
-  fillSelect(byId("year"), years.map(y => [y, y]), 2025);
+  fillSelect(byId("year"), [...YEARS].reverse().map(y => [y, y]), 2025);
   fillSelect(byId("region"), [[ALL, "Todas las regiones"], ...regions], 13);
   fillSelect(byId("sector"), [[ALL, "Todos los sectores"], ...sectors.map(s => [s, s])], ALL);
+  fillSelect(byId("flag-rule"), [...FLAG_RULES].map(([key, [label]]) => [key, label]), "p90");
   for (const id of ["year", "region"]) byId(id).addEventListener("change", render);
   byId("sector").addEventListener("change", e => setSector(e.target.value));
   byId("buyer-search").addEventListener("input", renderBuyers);
   byId("map-model").addEventListener("change", renderMap);
+  byId("trend-model").addEventListener("change", renderTrend);
+  byId("flag-rule").addEventListener("change", renderFlags);
   for (const tab of TABS) byId(`tab-${tab}`).addEventListener("click", () => showTab(tab));
   showTab(currentTab);
 }

@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Precios del Convenio Marco de vehículos y del mercado privado</title>
-  <link rel="stylesheet" href="style.css">
+  <!-- ?v=: the date of the last change, so browsers never mix an old cached file with a
+       new page; change it in both links whenever app.js or style.css change -->
+  <link rel="stylesheet" href="style.css?v=2026-12-20">
 </head>
 <body>
   <main>
@@ -16,11 +18,12 @@
         son netos de IVA.</p>
     </header>
 
-    <!-- Filters: one row above everything they scope (the map tab hides the region) -->
+    <!-- Filters: one row above everything they scope (the trend tab hides the year, the
+         map tab the region, the store tab all but the region) -->
     <div class="filters">
-      <label>Año <select id="year"></select></label>
+      <label id="year-filter">Año <select id="year"></select></label>
       <label id="region-filter">Región <select id="region"></select></label>
-      <label>Sector <select id="sector"></select></label>
+      <label id="sector-filter">Sector <select id="sector"></select></label>
       <div id="buyer-chip" class="chip"></div>
     </div>
     <p id="summary" class="summary"></p>
@@ -28,14 +31,28 @@
     <!-- Tabs: each shows one way of comparing the prices -->
     <nav class="tabs" role="tablist">
       <button role="tab" id="tab-modelos" data-tab="modelos">Modelos</button>
+      <button role="tab" id="tab-evolucion" data-tab="evolucion">Evolución</button>
       <button role="tab" id="tab-compradores" data-tab="compradores">Compradores</button>
+      <button role="tab" id="tab-proveedores" data-tab="proveedores">Proveedores</button>
+      <button role="tab" id="tab-alertas" data-tab="alertas">Alertas</button>
       <button role="tab" id="tab-mapa" data-tab="mapa">Mapa</button>
+      <button role="tab" id="tab-tienda" data-tab="tienda">Tienda 2025</button>
     </nav>
 
     <!-- Modelos: the models table, then the price chart of a model -->
     <div class="panel" id="panel-modelos" role="tabpanel" aria-labelledby="tab-modelos">
       <section id="table"></section>
       <section id="chart"></section>
+    </div>
+
+    <!-- Evolución: the two means year by year, for one model or for every model -->
+    <div class="panel" id="panel-evolucion" role="tabpanel" aria-labelledby="tab-evolucion">
+      <section>
+        <label class="search">Modelo <select id="trend-model"></select></label>
+        <h2 id="trend-title"></h2>
+        <div id="trend"></div>
+        <p id="trend-note" class="note"></p>
+      </section>
     </div>
 
     <!-- Compradores: sector table, then the buying units, with a search box -->
@@ -52,6 +69,40 @@
           autos, sobre las compras con precio privado. Diferencia: precio CM medio
           respecto del precio privado medio. Haga clic en un sector para filtrar por él,
           y en una unidad de compra para ver sus compras en la pestaña Modelos.</p>
+      </section>
+    </div>
+
+    <!-- Proveedores: the dealers that sold through the Convenio Marco -->
+    <div class="panel" id="panel-proveedores" role="tabpanel"
+         aria-labelledby="tab-proveedores">
+      <section>
+        <div id="dealers"></div>
+        <p class="note">Cada compra se compara con la media privada del mismo modelo,
+          región y año. Precio CM medio y precio privado medio: medias ponderadas por
+          autos, sobre las compras con precio privado. Diferencia: precio CM medio
+          respecto del precio privado medio. Bajo el nombre de cada proveedor, su RUT.
+          Haga clic en un proveedor para ver sus ventas en la pestaña Modelos.</p>
+      </section>
+    </div>
+
+    <!-- Alertas: the purchases paid well above the private market, under a chosen rule -->
+    <div class="panel" id="panel-alertas" role="tabpanel" aria-labelledby="tab-alertas">
+      <section>
+        <label class="search">Marcar las compras con precio
+          <select id="flag-rule"></select>
+        </label>
+        <p id="flag-summary" class="summary"></p>
+        <div id="flags"></div>
+        <p class="note">Cada línea de una orden de compra se compara con las ventas a
+          compradores privados del mismo modelo, en la región del organismo comprador y
+          el mismo año. Solo se marcan las compras cuyo modelo tuvo al menos 30 ventas
+          privadas con precio en esa región y año. Percentil 90 privado: precio que
+          superó el 90 % de los compradores privados. Una compra marcada no implica un
+          sobreprecio: el precio privado reúne todas las versiones del modelo, y una
+          versión alta (4x4, automática, eléctrica) puede costar más que la mayoría de
+          las ventas privadas. Haga clic en una compra para verla en el gráfico de su
+          modelo, o en el código de su orden de compra para abrirla en Mercado
+          Público.</p>
       </section>
     </div>
 
@@ -72,13 +123,25 @@
       </section>
     </div>
 
+    <!-- Tienda 2025: the cheapest offer of each model in today's store against the
+         private market; then all the offers of the clicked model -->
+    <div class="panel" id="panel-tienda" role="tabpanel" aria-labelledby="tab-tienda">
+      <section>
+        <div id="store-table"></div>
+        <p id="store-note" class="note"></p>
+      </section>
+      <section id="store-detail"></section>
+    </div>
+
     <footer>Fuentes: órdenes de compra del Convenio Marco (ChileCompra) y Formulario 88
       de la Tesorería General de la República, obtenido por solicitud de transparencia.
-      Límites regionales: Biblioteca del Congreso Nacional.
+      Ofertas de la tienda: catálogo del Convenio Marco de vehículos (ChileCompra),
+      obtenido por solicitud de transparencia. Límites regionales: Biblioteca del
+      Congreso Nacional.
     </footer>
   </main>
   <!-- Plotly, full bundle (box, scatter and maps), pinned version -->
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=2026-12-20"></script>
 </body>
 </html>
